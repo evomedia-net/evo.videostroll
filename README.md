@@ -10,10 +10,14 @@ The agent decides what to show and what to say. The tool makes it a video.
 
 ## See it first
 
-[**`docs/demo/videostroll-demo.mp4`**](docs/demo/videostroll-demo.mp4) — the tool's
-own output: a walkthrough of this project's documentation site, recorded, narrated
-and captioned in one pass. Twelve steps, seven chapters, a minute and three
-quarters, nothing edited afterwards.
+[![The demo walkthrough at four times speed, without sound](docs/demo/videostroll-demo-preview.gif)](docs/demo/videostroll-demo.mp4)
+
+That is the tool's own output at four times speed, without sound: a walkthrough of
+this project's documentation site, recorded, narrated and captioned in one pass.
+Twelve steps, seven chapters, a minute and three quarters, nothing edited
+afterwards. The full video, narrated, is
+[**`docs/demo/videostroll-demo.mp4`**](docs/demo/videostroll-demo.mp4); GitHub
+offers it as a download, and `docs/quickstart.html` plays it in the page.
 
 Beside it is
 [`videostroll-demo.storyboard.json`](docs/demo/videostroll-demo.storyboard.json),

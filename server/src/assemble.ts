@@ -49,19 +49,36 @@ export interface SegmentInput {
 }
 
 /**
+ * How long each frame stays on screen, in seconds. The holds add up to the
+ * whole step, endMs - startMs.
+ *
+ * THE FIRST FRAME IS HELD FROM THE STEP'S START, not from its own timestamp.
+ * The screencast sends a frame only when the page repaints, so the first one
+ * often lands hundreds of milliseconds into the step. Holding it from its own
+ * timestamp dropped that lead-in: every segment came out short, the audio
+ * (padded to the full step) drifted further behind the picture with each
+ * step, and the closing -shortest mux cut the last narration off. A
+ * 16-step walkthrough lost 12.7 s of its 131.7 s that way.
+ */
+export function frameHolds(seg: SegmentInput): { file: string; holdS: number }[] {
+  const minHold = 1 / FPS;
+  return seg.frames.map((f, i) => {
+    const from = i === 0 ? seg.startMs : f.tsMs;
+    const next = i + 1 < seg.frames.length ? seg.frames[i + 1].tsMs : seg.endMs;
+    return { file: f.file, holdS: Math.max(minHold, (next - from) / 1000) };
+  });
+}
+
+/**
  * Encode one step. Returns the segment's duration in ms, which is exactly
  * endMs - startMs: the last frame is held to the end of the step.
  */
 export async function encodeSegment(seg: SegmentInput, workDir: string, outMp4: string): Promise<number> {
   if (seg.frames.length === 0) throw new Error("segment has no frames");
   const durationMs = Math.max(1, seg.endMs - seg.startMs);
-  const minHold = 1 / FPS;
   const lines = ["ffconcat version 1.0"];
-  for (let i = 0; i < seg.frames.length; i++) {
-    const f = seg.frames[i];
-    const next = i + 1 < seg.frames.length ? seg.frames[i + 1].tsMs : seg.endMs;
-    const hold = Math.max(minHold, (next - f.tsMs) / 1000);
-    lines.push(`file '${concatPath(f.file)}'`, `duration ${hold.toFixed(4)}`);
+  for (const { file, holdS } of frameHolds(seg)) {
+    lines.push(`file '${concatPath(file)}'`, `duration ${holdS.toFixed(4)}`);
   }
   // The concat demuxer drops the final entry's duration unless the file is
   // listed once more after it - a documented quirk, not a bug here.

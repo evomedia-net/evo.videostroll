@@ -6,15 +6,16 @@
  * Turns captured frames and the audio timeline into the deliverables, with
  * ffmpeg from ffmpeg-static so nothing needs installing by hand.
  *
- * Per step: frames -> a constant-30fps MP4 segment, each frame held for the
- * gap to the next one (the concat demuxer's per-entry duration), so a still
- * page is one long frame and a cursor glide is many short ones. Then segments
+ * Per step: frames -> a constant-30fps MP4 segment, one output frame per
+ * thirtieth of a second showing the newest capture at that moment (see
+ * framePlan), so a still page repeats one capture and a cursor glide steps
+ * through many. Then segments
  * concatenate stream-copy (identical encoder settings), the WAV timeline muxes
  * in as AAC, and step boundaries become MP4 chapters.
  */
 import { spawn } from "node:child_process";
-import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { copyFile, link, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { extname, join } from "node:path";
 import ffmpegPath from "ffmpeg-static";
 import type { Frame } from "./recorder.js";
 
@@ -49,51 +50,66 @@ export interface SegmentInput {
 }
 
 /**
- * How long each frame stays on screen, in seconds. The holds add up to the
- * whole step, endMs - startMs.
+ * Which captured frame is on screen at each output frame, at a constant
+ * FPS, for the whole step: round((endMs - startMs) * FPS / 1000) entries.
  *
- * THE FIRST FRAME IS HELD FROM THE STEP'S START, not from its own timestamp.
- * The screencast sends a frame only when the page repaints, so the first one
- * often lands hundreds of milliseconds into the step. Holding it from its own
- * timestamp dropped that lead-in: every segment came out short, the audio
- * (padded to the full step) drifted further behind the picture with each
- * step, and the closing -shortest mux cut the last narration off. A
- * 16-step walkthrough lost 12.7 s of its 131.7 s that way.
+ * Output frame k shows the newest capture taken at or before its own time.
+ * Before the first capture it shows the first capture: the screencast sends a
+ * frame only when the page repaints, so the first one often lands hundreds of
+ * milliseconds into the step, and the page looked like that already.
+ *
+ * WHY A FRAME PER OUTPUT FRAME, NOT ONE ENTRY PER CAPTURE WITH A DURATION.
+ * That was the old way, through the concat demuxer's `duration` lines, and it
+ * lost time twice. It held the first capture from its own timestamp, so the
+ * lead-in was dropped. And the demuxer times still images in 1/25 s ticks, so
+ * the many short holds of a cursor glide were rounded and collided, and the
+ * fps filter ended each segment early. Every segment came out short, the
+ * narration (padded to the full step) fell further behind the picture with
+ * each step, and the closing -shortest mux cut the last line of speech: a
+ * 16-step walkthrough lost 12.7 s of its 131.7 s (#78). A numbered sequence
+ * read at a fixed -framerate has no timestamps to round.
  */
-export function frameHolds(seg: SegmentInput): { file: string; holdS: number }[] {
-  const minHold = 1 / FPS;
-  return seg.frames.map((f, i) => {
-    const from = i === 0 ? seg.startMs : f.tsMs;
-    const next = i + 1 < seg.frames.length ? seg.frames[i + 1].tsMs : seg.endMs;
-    return { file: f.file, holdS: Math.max(minHold, (next - from) / 1000) };
-  });
+export function framePlan(seg: SegmentInput): string[] {
+  if (seg.frames.length === 0) throw new Error("segment has no frames");
+  const count = Math.max(1, Math.round(((seg.endMs - seg.startMs) * FPS) / 1000));
+  const plan: string[] = [];
+  let j = 0;
+  for (let k = 0; k < count; k++) {
+    const t = seg.startMs + (k * 1000) / FPS;
+    while (j + 1 < seg.frames.length && seg.frames[j + 1].tsMs <= t) j++;
+    plan.push(seg.frames[j].file);
+  }
+  return plan;
 }
 
 /**
- * Encode one step. Returns the segment's duration in ms, which is exactly
- * endMs - startMs: the last frame is held to the end of the step.
+ * Encode one step. Returns the segment's duration in ms, which is
+ * endMs - startMs; the video is that long to the nearest frame.
  */
 export async function encodeSegment(seg: SegmentInput, workDir: string, outMp4: string): Promise<number> {
-  if (seg.frames.length === 0) throw new Error("segment has no frames");
+  const plan = framePlan(seg);
   const durationMs = Math.max(1, seg.endMs - seg.startMs);
-  const lines = ["ffconcat version 1.0"];
-  for (const { file, holdS } of frameHolds(seg)) {
-    lines.push(`file '${concatPath(file)}'`, `duration ${holdS.toFixed(4)}`);
+  const ext = extname(plan[0]) || ".jpg";
+  const seq = await mkdtemp(join(workDir, "seq-"));
+  try {
+    // Hard links: the same capture repeated costs no disk. A volume that
+    // refuses them gets copies.
+    await Promise.all(plan.map(async (file, k) => {
+      const to = join(seq, `${String(k).padStart(6, "0")}${ext}`);
+      await link(file, to).catch(() => copyFile(file, to));
+    }));
+    await runFfmpeg([
+      "-y",
+      "-framerate", String(FPS), "-start_number", "0", "-i", join(seq, `%06d${ext}`),
+      "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p",
+      "-r", String(FPS),
+      "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+      "-an",
+      outMp4,
+    ]);
+  } finally {
+    await rm(seq, { recursive: true, force: true });
   }
-  // The concat demuxer drops the final entry's duration unless the file is
-  // listed once more after it - a documented quirk, not a bug here.
-  lines.push(`file '${concatPath(seg.frames[seg.frames.length - 1].file)}'`);
-  const list = join(workDir, "frames.ffconcat");
-  await writeFile(list, lines.join("\n") + "\n", "utf8");
-  await runFfmpeg([
-    "-y",
-    "-f", "concat", "-safe", "0", "-i", list,
-    "-t", (durationMs / 1000).toFixed(3),
-    "-vf", `fps=${FPS},scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p`,
-    "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-    "-an",
-    outMp4,
-  ]);
   return durationMs;
 }
 

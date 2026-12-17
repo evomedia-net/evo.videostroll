@@ -70,6 +70,30 @@ describe("cursor overlay", () => {
     expect(hidden).toBe("none");
   });
 
+  it("draws one cursor when the pointer moves into an iframe and back out (#80)", async () => {
+    await page.goto(fixture.url + "framed.html");
+    const child = page.frame({ url: /page2\.html$/ });
+    expect(child).not.toBeNull();
+    await child!.waitForFunction(() => !!(window as any).__videostroll?.mounted());
+    const display = async (where: { $eval: Page["$eval"] }) =>
+      where.$eval("#__videostroll-cursor", (el) => (el as HTMLElement).style.display);
+    const cursor = new Cursor(page, 100, 100);
+    await cursor.moveTo(200, 150, 150);
+    expect(await display(page)).toBe("");
+
+    // Into the frame: the top page's cursor hides, and the frame's follows.
+    await cursor.moveTo(700, 400, 300);
+    expect(await display(page)).toBe("none");
+    expect(await display(child!)).toBe("");
+    expect(await child!.evaluate(() => (window as any).__videostroll.position())).toEqual({ x: 300, y: 200 });
+
+    // And back out: the frame's hides, the top page's shows again.
+    await cursor.moveTo(150, 120, 300);
+    expect(await display(child!)).toBe("none");
+    expect(await display(page)).toBe("");
+    expect(await page.evaluate(() => (window as any).__videostroll.position())).toEqual({ x: 150, y: 120 });
+  });
+
   it("does not intercept clicks - the overlay is pointer-events: none", async () => {
     await page.goto(fixture.url);
     const cursor = new Cursor(page, 0, 0);

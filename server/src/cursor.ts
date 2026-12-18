@@ -43,7 +43,19 @@ export const CURSOR_INIT_SCRIPT = `
     x = nx; y = ny;
     cursor.style.transform = 'translate(' + (x - 2) + 'px,' + (y - 2) + 'px)';
   }
-  document.addEventListener('mousemove', function (e) { place(e.clientX, e.clientY); }, true);
+  // The script runs in every frame, and a document stops hearing mousemove
+  // once the pointer is over a child frame. So whichever document has the
+  // pointer draws the cursor and the other hides its own: otherwise the top
+  // page's cursor froze where the pointer crossed into an iframe while the
+  // frame drew a second one (#80).
+  function show() { cursor.style.display = ''; }
+  function hide() { cursor.style.display = 'none'; }
+  document.addEventListener('mousemove', function (e) { show(); place(e.clientX, e.clientY); }, true);
+  document.addEventListener('mouseover', function (e) {
+    var t = e.target;
+    if (t && (t.tagName === 'IFRAME' || t.tagName === 'FRAME')) hide();
+  }, true);
+  document.addEventListener('mouseout', function (e) { if (!e.relatedTarget) hide(); }, true);
   document.addEventListener('mousedown', function (e) {
     ripple.style.left = e.clientX + 'px'; ripple.style.top = e.clientY + 'px';
     ripple.classList.remove('go'); void ripple.offsetWidth; ripple.classList.add('go');
